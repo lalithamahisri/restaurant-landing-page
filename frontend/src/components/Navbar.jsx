@@ -84,9 +84,25 @@ const Navbar = () => {
           </nav>
 
           {/* Desktop Right CTA */}
-          <div className="hidden sm:flex items-center gap-4">
+          <div className="hidden sm:flex items-center gap-3">
             <a
               href="#reservation"
+              onClick={() => {
+                const manageTab = document.getElementById('tab-manage-booking');
+                if (manageTab) manageTab.click();
+              }}
+              id="nav-manage-btn"
+              className="px-4 py-2 text-xs uppercase tracking-luxury text-luna-cream hover:text-luna-gold border border-luna-border hover:border-luna-gold/40 transition-colors rounded-sm"
+            >
+              Cancel / Find Booking
+            </a>
+
+            <a
+              href="#reservation"
+              onClick={() => {
+                const bookTab = document.getElementById('tab-book-table');
+                if (bookTab) bookTab.click();
+              }}
               id="nav-reserve-btn"
               className="relative inline-flex items-center justify-center px-5 py-2.5 text-xs font-semibold uppercase tracking-luxury text-luna-bg bg-luna-gold hover:bg-luna-goldHover transition-all duration-300 shadow-md hover:shadow-gold-glow group overflow-hidden"
             >
@@ -135,14 +151,34 @@ const Navbar = () => {
                 {link.name}
               </a>
             ))}
-            <div className="pt-4 border-t border-luna-border">
+            <div className="pt-4 border-t border-luna-border space-y-2">
               <a
                 href="#reservation"
-                onClick={() => setMobileMenuOpen(false)}
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setTimeout(() => {
+                    const bookTab = document.getElementById('tab-book-table');
+                    if (bookTab) bookTab.click();
+                  }, 100);
+                }}
                 className="w-full flex items-center justify-center gap-2 py-3 text-xs uppercase tracking-widest font-semibold text-luna-bg bg-luna-gold hover:bg-luna-goldHover transition-colors"
               >
                 <Calendar className="w-4 h-4" />
                 Reserve a Table
+              </a>
+
+              <a
+                href="#reservation"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setTimeout(() => {
+                    const manageTab = document.getElementById('tab-manage-booking');
+                    if (manageTab) manageTab.click();
+                  }, 100);
+                }}
+                className="w-full flex items-center justify-center gap-2 py-2.5 text-xs uppercase tracking-widest text-luna-cream hover:text-luna-gold border border-luna-border transition-colors"
+              >
+                Cancel / Find Booking
               </a>
             </div>
           </div>

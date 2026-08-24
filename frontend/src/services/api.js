@@ -50,4 +50,14 @@ export const getReservationDetails = async (id) => {
   return response.data;
 };
 
+export const lookupReservation = async ({ reservationId, phone }) => {
+  const response = await apiClient.post('/reservations/lookup', { reservationId, phone });
+  return response.data;
+};
+
+export const cancelReservation = async (id, { reason, phone } = {}) => {
+  const response = await apiClient.post(`/reservations/${id}/cancel`, { reason, phone });
+  return response.data;
+};
+
 export default apiClient;

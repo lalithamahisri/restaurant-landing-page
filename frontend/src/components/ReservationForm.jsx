@@ -13,6 +13,10 @@ import {
   MessageSquare,
   Loader2,
   CalendarDays,
+  CreditCard,
+  Lock,
+  ShieldCheck,
+  Zap,
 } from 'lucide-react';
 import { checkTableAvailability, createReservation } from '../services/api';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -32,6 +36,8 @@ const ALL_TIME_SLOTS = [
   '09:30 PM',
   '10:00 PM',
 ];
+
+const DEPOSIT_PER_GUEST = 100;
 
 // Helper: Format a Date object to YYYY-MM-DD in local time
 const formatLocalDate = (d) => {
@@ -112,6 +118,35 @@ const validateReservationDateTime = (dateStr, timeStr) => {
   return { isValid: true };
 };
 
+// Helper: Format card number with spaces
+const formatCardNumber = (value) => {
+  const clean = value.replace(/\D/g, '').substring(0, 16);
+  const parts = [];
+  for (let i = 0; i < clean.length; i += 4) {
+    parts.push(clean.substring(i, i + 4));
+  }
+  return parts.join(' ');
+};
+
+// Helper: Format expiry date MM/YY
+const formatExpiry = (value) => {
+  const clean = value.replace(/\D/g, '').substring(0, 4);
+  if (clean.length > 2) {
+    return `${clean.substring(0, 2)}/${clean.substring(2, 4)}`;
+  }
+  return clean;
+};
+
+// Helper: Detect card brand
+const getCardBrand = (cardNumber) => {
+  const clean = cardNumber.replace(/\D/g, '');
+  if (/^4/.test(clean)) return 'Visa';
+  if (/^(5[1-5]|2[2-7])/.test(clean)) return 'Mastercard';
+  if (/^3[47]/.test(clean)) return 'American Express';
+  if (/^(60|65|81|82|508)/.test(clean)) return 'RuPay';
+  return 'Credit / Debit Card';
+};
+
 const ReservationForm = ({ onReservationSuccess }) => {
   // Step 1: Availability Check State
   const [date, setDate] = useState(getTomorrowStr());
@@ -127,8 +162,18 @@ const ReservationForm = ({ onReservationSuccess }) => {
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [specialRequest, setSpecialRequest] = useState('');
+
+  // Step 3: Card Payment State
+  const [cardHolder, setCardHolder] = useState('');
+  const [cardNumber, setCardNumber] = useState('');
+  const [cardExpiry, setCardExpiry] = useState('');
+  const [cardCvv, setCardCvv] = useState('');
+
   const [submitting, setSubmitting] = useState(false);
   const [bookingError, setBookingError] = useState('');
+
+  const depositAmount = guests * DEPOSIT_PER_GUEST;
+  const cardBrand = getCardBrand(cardNumber);
 
   // Calculate available future slots for currently selected date
   const availableSlots = getAvailableTimeSlots(date);
@@ -142,6 +187,13 @@ const ReservationForm = ({ onReservationSuccess }) => {
       }
     }
   }, [date]);
+
+  // Sync Cardholder Name with Guest Name initially
+  useEffect(() => {
+    if (name && !cardHolder) {
+      setCardHolder(name);
+    }
+  }, [name]);
 
   // Handle Availability Check
   const handleCheckAvailability = async (e) => {
@@ -196,8 +248,8 @@ const ReservationForm = ({ onReservationSuccess }) => {
     setAvailabilityError('');
   };
 
-  // Handle Final Reservation Booking
-  const handleConfirmReservation = async (e) => {
+  // Validate Guest Details Step 2
+  const handleProceedToPayment = (e) => {
     e.preventDefault();
     setBookingError('');
 
@@ -210,7 +262,6 @@ const ReservationForm = ({ onReservationSuccess }) => {
       return;
     }
 
-    // Phone validation: 10-digit Indian mobile number with optional +91 prefix
     const cleanedPhone = phone.trim().replace(/[\s\-\(\)]/g, '');
     const isPhoneValid = /^(?:\+91|91|0)?[6-9]\d{9}$/.test(cleanedPhone);
     if (!isPhoneValid) {
@@ -218,10 +269,37 @@ const ReservationForm = ({ onReservationSuccess }) => {
       return;
     }
 
-    // Frontend validation before submission
-    const validation = validateReservationDateTime(date, time);
-    if (!validation.isValid) {
-      setBookingError(validation.message);
+    setStep(3);
+  };
+
+  // Quick Mock Card Autofill for hassle-free testing
+  const handleAutofillMockCard = () => {
+    setCardHolder(name || 'Vikramaditya Roy');
+    setCardNumber('4532 8765 2341 9081');
+    setCardExpiry('08/28');
+    setCardCvv('789');
+  };
+
+  // Handle Final Reservation Booking & Card Charge
+  const handleConfirmReservation = async (e) => {
+    e.preventDefault();
+    setBookingError('');
+
+    if (!cardHolder.trim()) {
+      setBookingError('Please enter the name on the card.');
+      return;
+    }
+    const cleanCard = cardNumber.replace(/\s+/g, '');
+    if (cleanCard.length < 15) {
+      setBookingError('Please enter a valid 16-digit card number.');
+      return;
+    }
+    if (!/^(0[1-9]|1[0-2])\/?([0-9]{2})$/.test(cardExpiry.trim())) {
+      setBookingError('Please enter a valid expiry date (MM/YY).');
+      return;
+    }
+    if (cardCvv.trim().length < 3) {
+      setBookingError('Please enter a valid 3 or 4-digit CVV code.');
       return;
     }
 
@@ -234,6 +312,12 @@ const ReservationForm = ({ onReservationSuccess }) => {
         time,
         guests: Number(guests),
         specialRequest: specialRequest.trim(),
+        payment: {
+          cardHolder: cardHolder.trim(),
+          cardNumber: cleanCard,
+          cardExpiry: cardExpiry.trim(),
+          cardCvv: cardCvv.trim(),
+        },
       });
 
       if (res.success && res.data) {
@@ -256,34 +340,47 @@ const ReservationForm = ({ onReservationSuccess }) => {
   return (
     <div className="bg-luna-card border border-luna-border rounded-sm shadow-2xl p-6 sm:p-10 relative">
       
-      {/* Progress Indicators */}
-      <div className="flex items-center justify-center gap-4 mb-8">
-        <div className={`flex items-center gap-2 text-xs font-semibold uppercase tracking-wider ${
+      {/* 3-Step Progress Indicators */}
+      <div className="flex items-center justify-between max-w-md mx-auto mb-8 text-[11px] font-semibold uppercase tracking-wider">
+        <div className={`flex items-center gap-1.5 ${
           step === 1 ? 'text-luna-gold' : 'text-emerald-400'
         }`}>
-          <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs ${
+          <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] ${
             step === 1 ? 'bg-luna-gold text-luna-bg font-bold' : 'bg-emerald-600 text-white'
           }`}>
             1
           </span>
-          <span>Table & Time</span>
+          <span className="hidden sm:inline">Table & Time</span>
         </div>
 
-        <div className="w-12 h-0.5 bg-luna-border"></div>
+        <div className="w-6 sm:w-10 h-0.5 bg-luna-border"></div>
 
-        <div className={`flex items-center gap-2 text-xs font-semibold uppercase tracking-wider ${
-          step === 2 ? 'text-luna-gold' : 'text-zinc-500'
+        <div className={`flex items-center gap-1.5 ${
+          step === 2 ? 'text-luna-gold' : step > 2 ? 'text-emerald-400' : 'text-zinc-500'
         }`}>
-          <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs ${
-            step === 2 ? 'bg-luna-gold text-luna-bg font-bold' : 'bg-zinc-800 text-zinc-400'
+          <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] ${
+            step === 2 ? 'bg-luna-gold text-luna-bg font-bold' : step > 2 ? 'bg-emerald-600 text-white' : 'bg-zinc-800 text-zinc-400'
           }`}>
             2
           </span>
-          <span>Guest Details</span>
+          <span className="hidden sm:inline">Guest Info</span>
+        </div>
+
+        <div className="w-6 sm:w-10 h-0.5 bg-luna-border"></div>
+
+        <div className={`flex items-center gap-1.5 ${
+          step === 3 ? 'text-luna-gold' : 'text-zinc-500'
+        }`}>
+          <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] ${
+            step === 3 ? 'bg-luna-gold text-luna-bg font-bold' : 'bg-zinc-800 text-zinc-400'
+          }`}>
+            3
+          </span>
+          <span className="hidden sm:inline">Card Deposit</span>
         </div>
       </div>
 
-      {step === 1 ? (
+      {step === 1 && (
         /* STEP 1: Select Date, Time, Guests & Check Availability */
         <form onSubmit={handleCheckAvailability} className="space-y-6">
           <div className="text-center mb-6">
@@ -324,7 +421,7 @@ const ReservationForm = ({ onReservationSuccess }) => {
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             
-            {/* Date Input (Min today, past dates completely disabled) */}
+            {/* Date Input */}
             <div>
               <label className="block text-xs font-semibold uppercase tracking-luxury text-luna-cream mb-2 flex items-center gap-1.5">
                 <Calendar className="w-3.5 h-3.5 text-luna-gold" />
@@ -344,7 +441,7 @@ const ReservationForm = ({ onReservationSuccess }) => {
               />
             </div>
 
-            {/* Time Slot Select (Past times dynamically disabled/hidden) */}
+            {/* Time Slot Select */}
             <div>
               <label className="block text-xs font-semibold uppercase tracking-luxury text-luna-cream mb-2 flex items-center gap-1.5">
                 <Clock className="w-3.5 h-3.5 text-luna-gold" />
@@ -387,7 +484,7 @@ const ReservationForm = ({ onReservationSuccess }) => {
             <div>
               <label className="block text-xs font-semibold uppercase tracking-luxury text-luna-cream mb-2 flex items-center gap-1.5">
                 <Users className="w-3.5 h-3.5 text-luna-gold" />
-                <span>Number of Guests</span>
+                <span>Guests</span>
               </label>
               <select
                 id="reservation-guests-select"
@@ -400,7 +497,7 @@ const ReservationForm = ({ onReservationSuccess }) => {
               >
                 {[1, 2, 3, 4, 5, 6, 7, 8, 10, 12, 16].map((num) => (
                   <option key={num} value={num}>
-                    {num} {num === 1 ? 'Guest' : 'Guests'}
+                    {num} {num === 1 ? 'Guest' : 'Guests'} (₹{(num * DEPOSIT_PER_GUEST).toLocaleString('en-IN')} Deposit)
                   </option>
                 ))}
               </select>
@@ -424,7 +521,7 @@ const ReservationForm = ({ onReservationSuccess }) => {
               ) : (
                 <>
                   <Sparkles className="w-4 h-4" />
-                  <span>Check Availability</span>
+                  <span>Check Table Availability</span>
                 </>
               )}
             </button>
@@ -456,12 +553,12 @@ const ReservationForm = ({ onReservationSuccess }) => {
                       id="continue-to-reservation-btn"
                       className="mt-4 w-full flex items-center justify-center gap-2 py-3 bg-emerald-600 hover:bg-emerald-500 text-white text-xs uppercase tracking-luxury font-semibold transition-colors shadow-lg"
                     >
-                      <span>Continue to Reservation</span>
+                      <span>Continue to Guest Details</span>
                       <ArrowRight className="w-4 h-4" />
                     </button>
                   </div>
                 ) : (
-                  /* UNAVAILABLE / FULLY BOOKED STATE with Alternate Slot Suggestions */
+                  /* UNAVAILABLE STATE */
                   <div className="p-4 bg-rose-950/40 border border-rose-600/50 rounded-sm text-left">
                     <div className="flex items-center gap-2.5 text-rose-400 font-bold text-sm sm:text-base">
                       <XCircle className="w-5 h-5 flex-shrink-0" />
@@ -471,7 +568,6 @@ const ReservationForm = ({ onReservationSuccess }) => {
                       Sorry, we're fully booked at {time} on this date.
                     </p>
 
-                    {/* Nearby Slot Suggestions (Only future slots) */}
                     {availabilityResult.nearbySlots && availabilityResult.nearbySlots.length > 0 && (
                       <div className="mt-4 pt-3 border-t border-rose-900/40">
                         <p className="text-[11px] uppercase tracking-wider text-luna-cream font-semibold mb-2">
@@ -502,12 +598,14 @@ const ReservationForm = ({ onReservationSuccess }) => {
             )}
           </AnimatePresence>
         </form>
-      ) : (
-        /* STEP 2: Enter Guest Information & Confirm */
+      )}
+
+      {step === 2 && (
+        /* STEP 2: Enter Guest Information */
         <motion.form
           initial={{ opacity: 0, x: 20 }}
           animate={{ opacity: 1, x: 0 }}
-          onSubmit={handleConfirmReservation}
+          onSubmit={handleProceedToPayment}
           className="space-y-5"
         >
           <div className="text-center mb-6">
@@ -576,7 +674,7 @@ const ReservationForm = ({ onReservationSuccess }) => {
             ></textarea>
           </div>
 
-          {/* Buttons: Back & Confirm */}
+          {/* Buttons: Back & Continue to Payment */}
           <div className="pt-3 flex flex-col sm:flex-row items-center gap-3">
             <button
               type="button"
@@ -588,19 +686,189 @@ const ReservationForm = ({ onReservationSuccess }) => {
 
             <button
               type="submit"
+              id="proceed-to-payment-btn"
+              className="w-full sm:w-2/3 flex items-center justify-center gap-2 py-3 px-6 bg-luna-gold hover:bg-luna-goldHover text-luna-bg font-semibold text-xs uppercase tracking-luxury transition-all shadow-md"
+            >
+              <span>Proceed to Deposit (₹{depositAmount.toLocaleString('en-IN')})</span>
+              <ArrowRight className="w-4 h-4" />
+            </button>
+          </div>
+        </motion.form>
+      )}
+
+      {step === 3 && (
+        /* STEP 3: Secure Card Payment & Table Guarantee Deposit */
+        <motion.form
+          initial={{ opacity: 0, x: 20 }}
+          animate={{ opacity: 1, x: 0 }}
+          onSubmit={handleConfirmReservation}
+          className="space-y-6"
+        >
+          <div className="text-center mb-4">
+            <h3 className="font-serif text-2xl font-bold text-luna-cream uppercase">
+              Table Guarantee Deposit
+            </h3>
+            <p className="text-xs text-luna-mutedText mt-1">
+              A deposit of <strong className="text-luna-gold">₹{depositAmount.toLocaleString('en-IN')}</strong> (₹{DEPOSIT_PER_GUEST} × {guests} {guests === 1 ? 'Guest' : 'Guests'}) is required to secure your table reservation.
+            </p>
+          </div>
+
+          {/* Interactive Luxury Card Preview */}
+          <div className="relative w-full max-w-sm mx-auto p-5 rounded-xl bg-gradient-to-tr from-zinc-900 via-[#1e1b18] to-[#2c2419] border border-luna-gold/40 shadow-gold-glow text-luna-cream space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="w-8 h-6 rounded bg-amber-400/80 border border-amber-300"></div>
+                <span className="text-[10px] font-mono tracking-widest text-luna-gold uppercase">LUNA PRIVILEGE</span>
+              </div>
+              <span className="font-serif font-bold text-xs uppercase tracking-wider text-luna-gold">
+                {cardBrand}
+              </span>
+            </div>
+
+            <div className="py-2">
+              <p className="font-mono text-base tracking-widest text-luna-cream font-bold">
+                {cardNumber || '•••• •••• •••• ••••'}
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between text-[10px] font-mono uppercase tracking-wider">
+              <div>
+                <span className="text-zinc-400 block text-[8px]">Cardholder</span>
+                <span className="font-semibold text-luna-cream">{cardHolder || name || 'YOUR NAME'}</span>
+              </div>
+              <div>
+                <span className="text-zinc-400 block text-[8px]">Expires</span>
+                <span className="font-semibold text-luna-cream">{cardExpiry || 'MM/YY'}</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Quick Mock Card Autofill helper button */}
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={handleAutofillMockCard}
+              className="inline-flex items-center gap-1.5 text-[11px] text-luna-gold hover:text-luna-goldHover underline transition-colors"
+            >
+              <Zap className="w-3 h-3" />
+              <span>Fill Demo Test Card</span>
+            </button>
+          </div>
+
+          {bookingError && (
+            <div className="flex items-center gap-2 p-3.5 text-xs text-rose-300 bg-rose-950/40 border border-rose-900/50 rounded">
+              <AlertCircle className="w-4 h-4 flex-shrink-0" />
+              <span>{bookingError}</span>
+            </div>
+          )}
+
+          {/* Card Inputs */}
+          <div className="space-y-4">
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-luxury text-luna-cream mb-1.5 flex items-center gap-1.5">
+                <User className="w-3.5 h-3.5 text-luna-gold" />
+                <span>Name on Card <span className="text-luna-gold">*</span></span>
+              </label>
+              <input
+                type="text"
+                required
+                id="card-holder-input"
+                value={cardHolder}
+                onChange={(e) => setCardHolder(e.target.value.toUpperCase())}
+                placeholder="e.g. VIKRAMADITYA ROY"
+                className="w-full bg-luna-surface border border-luna-border focus:border-luna-gold px-3.5 py-2.5 rounded-sm text-sm text-luna-cream placeholder-zinc-500 focus:outline-none transition-colors uppercase font-mono"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold uppercase tracking-luxury text-luna-cream mb-1.5 flex items-center gap-1.5">
+                <CreditCard className="w-3.5 h-3.5 text-luna-gold" />
+                <span>Card Number <span className="text-luna-gold">*</span></span>
+              </label>
+              <input
+                type="text"
+                required
+                id="card-number-input"
+                maxLength={19}
+                value={cardNumber}
+                onChange={(e) => setCardNumber(formatCardNumber(e.target.value))}
+                placeholder="4532 8765 2341 9081"
+                className="w-full bg-luna-surface border border-luna-border focus:border-luna-gold px-3.5 py-2.5 rounded-sm text-sm text-luna-cream font-mono placeholder-zinc-500 focus:outline-none transition-colors"
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-luxury text-luna-cream mb-1.5">
+                  Expiry (MM/YY) <span className="text-luna-gold">*</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  id="card-expiry-input"
+                  maxLength={5}
+                  value={cardExpiry}
+                  onChange={(e) => setCardExpiry(formatExpiry(e.target.value))}
+                  placeholder="08/28"
+                  className="w-full bg-luna-surface border border-luna-border focus:border-luna-gold px-3.5 py-2.5 rounded-sm text-sm text-luna-cream font-mono placeholder-zinc-500 focus:outline-none transition-colors"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold uppercase tracking-luxury text-luna-cream mb-1.5 flex items-center gap-1">
+                  <Lock className="w-3 h-3 text-luna-gold" />
+                  <span>CVV / CVC <span className="text-luna-gold">*</span></span>
+                </label>
+                <input
+                  type="password"
+                  required
+                  id="card-cvv-input"
+                  maxLength={4}
+                  value={cardCvv}
+                  onChange={(e) => setCardCvv(e.target.value.replace(/\D/g, ''))}
+                  placeholder="789"
+                  className="w-full bg-luna-surface border border-luna-border focus:border-luna-gold px-3.5 py-2.5 rounded-sm text-sm text-luna-cream font-mono placeholder-zinc-500 focus:outline-none transition-colors"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Refund policy & security notice */}
+          <div className="p-3 bg-black/40 border border-white/5 rounded-sm text-[11px] text-zinc-400 space-y-1">
+            <div className="flex items-center gap-1.5 text-emerald-400 font-semibold">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>100% Refundable Guarantee</span>
+            </div>
+            <p>
+              Your ₹{depositAmount.toLocaleString('en-IN')} deposit will be fully credited against your dining bill. If you cancel, your deposit is instantly refunded.
+            </p>
+          </div>
+
+          {/* Buttons: Back & Pay */}
+          <div className="pt-2 flex flex-col sm:flex-row items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setStep(2)}
+              className="w-full sm:w-1/3 py-3 px-4 bg-luna-surface border border-luna-border text-luna-creamMuted hover:text-luna-cream text-xs uppercase tracking-luxury font-semibold transition-colors"
+            >
+              Back
+            </button>
+
+            <button
+              type="submit"
               disabled={submitting}
-              id="confirm-reservation-btn"
+              id="pay-and-confirm-btn"
               className="w-full sm:w-2/3 flex items-center justify-center gap-2 py-3 px-6 bg-luna-gold hover:bg-luna-goldHover disabled:opacity-50 text-luna-bg font-semibold text-xs uppercase tracking-luxury transition-all shadow-md"
             >
               {submitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Securing Reservation...</span>
+                  <span>Processing Card & Reserving...</span>
                 </>
               ) : (
                 <>
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>Confirm Reservation</span>
+                  <Lock className="w-3.5 h-3.5" />
+                  <span>Pay ₹{depositAmount.toLocaleString('en-IN')} & Confirm Table</span>
                 </>
               )}
             </button>

@@ -105,6 +105,28 @@ const generateReservationId = () => {
   return `RS${randomNum}`;
 };
 
+// Helper: Detect card brand
+const getCardBrand = (cardNumber) => {
+  const clean = cardNumber.replace(/\D/g, '');
+  if (/^4/.test(clean)) return 'Visa';
+  if (/^(5[1-5]|2[2-7])/.test(clean)) return 'Mastercard';
+  if (/^3[47]/.test(clean)) return 'American Express';
+  if (/^(60|65|81|82|508)/.test(clean)) return 'RuPay';
+  return 'Card';
+};
+
+// Helper: Generate transaction and refund IDs
+const generateTxnId = () => {
+  return `TXN_LUNA_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+};
+
+const generateRefundId = () => {
+  return `REF_LUNA_${Date.now()}_${Math.floor(1000 + Math.random() * 9000)}`;
+};
+
+// Deposit amount per guest in INR (Nominal reservation guarantee)
+const DEPOSIT_PER_GUEST = 100;
+
 // @desc    Check table availability for a date/time/guests
 // @route   GET /api/reservations/availability
 // @access  Public
@@ -185,12 +207,20 @@ exports.checkAvailability = async (req, res) => {
   }
 };
 
-// @desc    Create a new table reservation
+// @desc    Create a new table reservation with card deposit payment
 // @route   POST /api/reservations
 // @access  Public
 exports.createReservation = async (req, res) => {
   try {
-    const { name, phone, date, time, guests, specialRequest } = req.body;
+    const {
+      name,
+      phone,
+      date,
+      time,
+      guests,
+      specialRequest,
+      payment,
+    } = req.body;
 
     if (!name || !phone || !date || !time || !guests) {
       return res.status(400).json({
@@ -226,6 +256,36 @@ exports.createReservation = async (req, res) => {
       });
     }
 
+    // Card Payment Validation
+    if (!payment || !payment.cardNumber || !payment.cardHolder || !payment.cardExpiry || !payment.cardCvv) {
+      return res.status(400).json({
+        success: false,
+        message: 'Card payment details are required to secure table reservation deposit.',
+      });
+    }
+
+    const cleanCardNumber = payment.cardNumber.replace(/\s+/g, '');
+    if (!/^\d{13,19}$/.test(cleanCardNumber)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter a valid 16-digit credit or debit card number.',
+      });
+    }
+
+    if (!/^\d{3,4}$/.test(payment.cardCvv.trim())) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter a valid 3 or 4 digit CVV/CVC security code.',
+      });
+    }
+
+    if (!/^(0[1-9]|1[0-2])\/?([0-9]{2})$/.test(payment.cardExpiry.trim())) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please enter a valid card expiry date in MM/YY format.',
+      });
+    }
+
     const capacity = getCapacityPerSlot();
     const { startOfDay, endOfDay } = getDateRange(date);
 
@@ -255,6 +315,11 @@ exports.createReservation = async (req, res) => {
       }
     }
 
+    const depositAmount = guestCount * DEPOSIT_PER_GUEST;
+    const cardBrand = getCardBrand(cleanCardNumber);
+    const cardLast4 = cleanCardNumber.slice(-4);
+    const transactionId = generateTxnId();
+
     const reservation = await Reservation.create({
       reservationId,
       name: name.trim(),
@@ -263,12 +328,23 @@ exports.createReservation = async (req, res) => {
       time: time.trim(),
       guests: guestCount,
       specialRequest: specialRequest ? specialRequest.trim() : '',
+      depositAmount,
+      currency: 'INR',
+      paymentStatus: 'paid',
+      paymentMethod: 'card',
+      paymentDetails: {
+        transactionId,
+        cardBrand,
+        cardLast4,
+        cardHolder: payment.cardHolder.trim(),
+        paidAt: new Date(),
+      },
       status: 'confirmed',
     });
 
     return res.status(201).json({
       success: true,
-      message: 'Table reserved successfully at LUNA.',
+      message: `Table reserved successfully at LUNA. ₹${depositAmount.toLocaleString('en-IN')} deposit charged to card ending in ${cardLast4}.`,
       data: reservation,
     });
   } catch (error) {
@@ -281,6 +357,135 @@ exports.createReservation = async (req, res) => {
   }
 };
 
+// @desc    Lookup a reservation by reservationId and/or phone
+// @route   POST /api/reservations/lookup
+// @access  Public
+exports.lookupReservation = async (req, res) => {
+  try {
+    const { reservationId, phone } = req.body;
+
+    if (!reservationId && !phone) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide either a Reservation ID or contact Phone number to find your booking.',
+      });
+    }
+
+    const query = {};
+    if (reservationId) {
+      query.reservationId = reservationId.trim().toUpperCase();
+    }
+    if (phone) {
+      const cleaned = phone.trim().replace(/[\s\-\(\)]/g, '');
+      const last10 = cleaned.slice(-10);
+      query.phone = { $regex: last10, $options: 'i' };
+    }
+
+    const reservation = await Reservation.findOne(query).sort({ createdAt: -1 });
+
+    if (!reservation) {
+      return res.status(404).json({
+        success: false,
+        message: 'No reservation found matching the provided details. Please check your reservation ID or phone number.',
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      data: reservation,
+    });
+  } catch (error) {
+    console.error('Error in lookupReservation:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Error looking up reservation details.',
+      error: error.message,
+    });
+  }
+};
+
+// @desc    Cancel an existing reservation and process refund
+// @route   POST /api/reservations/:id/cancel
+// @access  Public
+exports.cancelReservation = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { reason, phone } = req.body;
+
+    // Support both custom reservationId (e.g. RS48291) or mongo _id
+    const query = {
+      $or: [{ reservationId: id.toUpperCase() }, { _id: id.match(/^[0-9a-fA-F]{24}$/) ? id : null }],
+    };
+
+    const reservation = await Reservation.findOne(query);
+
+    if (!reservation) {
+      return res.status(404).json({
+        success: false,
+        message: `Reservation '${id}' not found. Please verify your reservation ID.`,
+      });
+    }
+
+    // Optional phone security verification if phone is provided
+    if (phone) {
+      const cleanedInput = phone.trim().replace(/[\s\-\(\)]/g, '').slice(-10);
+      const cleanedStored = reservation.phone.replace(/[\s\-\(\)]/g, '').slice(-10);
+      if (cleanedInput !== cleanedStored) {
+        return res.status(403).json({
+          success: false,
+          message: 'Phone number does not match the reservation contact on file.',
+        });
+      }
+    }
+
+    if (reservation.status === 'cancelled') {
+      return res.status(400).json({
+        success: false,
+        message: 'This reservation has already been cancelled.',
+        data: reservation,
+      });
+    }
+
+    const refundAmount = reservation.depositAmount || 0;
+    const refundId = generateRefundId();
+    const refundedAt = new Date();
+
+    reservation.status = 'cancelled';
+    reservation.cancelledAt = refundedAt;
+    reservation.cancellationReason = reason ? reason.trim() : 'Guest requested cancellation online';
+
+    if (reservation.depositAmount > 0) {
+      reservation.paymentStatus = 'refunded';
+      reservation.refundDetails = {
+        refundId,
+        refundAmount,
+        refundStatus: 'processed',
+        refundedAt,
+      };
+    }
+
+    await reservation.save();
+
+    const refundMsg =
+      refundAmount > 0
+        ? ` Your deposit of ₹${refundAmount.toLocaleString('en-IN')} has been refunded (Ref: ${refundId}) to your card ending in ${reservation.paymentDetails?.cardLast4 || '****'}.`
+        : '';
+
+    return res.status(200).json({
+      success: true,
+      message: `Reservation ${reservation.reservationId} has been successfully cancelled.${refundMsg}`,
+      data: reservation,
+    });
+  } catch (error) {
+    console.error('Error in cancelReservation:', error);
+    return res.status(500).json({
+      success: false,
+      message: 'Failed to cancel reservation.',
+      error: error.message,
+    });
+  }
+};
+
 // @desc    Get reservation by ID
 // @route   GET /api/reservations/:id
 // @access  Public
@@ -288,7 +493,7 @@ exports.getReservationById = async (req, res) => {
   try {
     const { id } = req.params;
     const reservation = await Reservation.findOne({
-      $or: [{ reservationId: id }, { _id: id.match(/^[0-9a-fA-F]{24}$/) ? id : null }],
+      $or: [{ reservationId: id.toUpperCase() }, { _id: id.match(/^[0-9a-fA-F]{24}$/) ? id : null }],
     });
 
     if (!reservation) {
@@ -311,3 +516,4 @@ exports.getReservationById = async (req, res) => {
     });
   }
 };
+

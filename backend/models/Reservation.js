@@ -46,6 +46,45 @@ const reservationSchema = new mongoose.Schema(
       trim: true,
       default: '',
     },
+    depositAmount: {
+      type: Number,
+      default: 0,
+    },
+    currency: {
+      type: String,
+      default: 'INR',
+    },
+    paymentStatus: {
+      type: String,
+      enum: ['paid', 'refunded', 'pending', 'waived'],
+      default: 'paid',
+    },
+    paymentMethod: {
+      type: String,
+      enum: ['card', 'upi', 'cash'],
+      default: 'card',
+    },
+    paymentDetails: {
+      transactionId: { type: String },
+      cardBrand: { type: String }, // 'Visa', 'Mastercard', 'Amex', 'RuPay', 'Card'
+      cardLast4: { type: String },
+      cardHolder: { type: String },
+      paidAt: { type: Date },
+    },
+    cancellationReason: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    cancelledAt: {
+      type: Date,
+    },
+    refundDetails: {
+      refundId: { type: String },
+      refundAmount: { type: Number },
+      refundStatus: { type: String, enum: ['processed', 'initiated', 'none'], default: 'none' },
+      refundedAt: { type: Date },
+    },
     status: {
       type: String,
       enum: ['confirmed', 'cancelled'],
